@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Typst Studio",
+  "dependencies": {
+    "libstudio.so": "file:./src/main/cpp/types/libstudio",
+    "@hxa-atpc/autocompletecodeview": "1.0.0"
+  }
+}

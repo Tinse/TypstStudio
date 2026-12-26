@@ -1,0 +1,15 @@
+* text=auto eol=lf
+*.typ text eol=lf
+*.rs text eol=lf
+*.ets text eol=lf
+*.ts text eol=lf
+*.svg text eol=lf
+*.csv -text
+# Preserve the exact bytes of generated files and bundled third-party notices.
+oh-package-lock.json5 -text
+docs/benchmarks/*.txt -text
+entry/src/main/resources/rawfile/licenses/** -text
+*.png binary
+*.pdf binary
+*.hap binary
+*.zip binary

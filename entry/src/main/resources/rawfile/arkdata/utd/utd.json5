@@ -1,0 +1,12 @@
+{
+  "UniformDataTypeDeclarations": [
+    {
+      "TypeId": "com.tinse.typststudio.typst-source",
+      "BelongingToTypes": ["general.plain-text"],
+      "FilenameExtensions": [".typ"],
+      "MIMETypes": [],
+      "Description": "Typst 源文件",
+      "ReferenceURL": "https://typst.app/docs/"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+accepted = [
+    "Apache-2.0", "MIT", "Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause",
+    "Apache-2.0 WITH LLVM-exception", "Zlib", "0BSD", "CC0-1.0",
+]
+targets = ["aarch64-unknown-linux-ohos", "x86_64-unknown-linux-ohos"]
+ignore-dev-dependencies = true
+
+[private]
+ignore = true

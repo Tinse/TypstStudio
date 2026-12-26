@@ -1,0 +1,15 @@
+Checked x86_64 debug on SDK 26.0.0.105, 26172290 bytes
+Checked arm64-v8a release on SDK 26.0.0.105, 24309163 bytes
+ℹ pass 5
+test tests::timings ... ignored
+test result: ok. 20 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test tests::timings ... cold 17 ms, Report { index: None, validity: None, position: None, suggestions: [], pages: 2, page: 1, width: 960, height: 1353, error: None, warning: None, reused: false, layout_ms: 10, render_ms: 2 }
+1 page(s), 20 edits: with preview p50=1548 us, p95=1740 us, edit-only p50=229 us, p95=374 us
+PDF 4 ms, 16854 bytes
+10 page(s), 20 edits: with preview p50=2150 us, p95=2463 us, edit-only p50=853 us, p95=1054 us
+PDF 4 ms, 40867 bytes
+50 page(s), 20 edits: with preview p50=4920 us, p95=6390 us, edit-only p50=3572 us, p95=4214 us
+PDF 13 ms, 145232 bytes
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.38s
+No errors found in 12 file(s).
+Summary: Issues: 0 | Errors: 0 | Warnings: 0 | Suggestions: 0 | Files checked: 0
