@@ -46,6 +46,54 @@ fn layout_cache_diagnostics_and_recovery() {
 }
 
 #[test]
+fn repeated_invalid_layout_reuses_diagnostics_until_source_or_context_changes() {
+    POOL.install(|| {
+        let mut editor = Editor::new();
+        let bad = "]\n]";
+        let (first, bytes) = editor.process(bad, 1, 400, false, 0);
+        assert!(!first.reused && first.error.is_some() && bytes.is_empty());
+        let inspect = Request {
+            action: action::INSPECT,
+            ..Default::default()
+        };
+        let (second, _) = inspect.run(&mut editor, bad);
+        assert!(second.reused && second.error.is_some());
+        assert_eq!(second.index.unwrap().issues.len(), 2);
+
+        let (pdf, bytes) = editor.process(bad, 1, 0, true, 0);
+        assert!(pdf.reused && pdf.error.is_some() && bytes.is_empty());
+        let shifted = editor.layout(bad, 480);
+        assert!(!shifted.reused && shifted.error.is_some());
+        editor.complete("#hea", 4);
+        let fixed = editor.layout("OK", 480);
+        assert!(!fixed.reused && fixed.error.is_none());
+        assert!(editor.index().issues.is_empty());
+
+        let (invalid, _) = inspect.run(&mut editor, bad);
+        assert!(!invalid.reused);
+        editor.complete("New text", 0);
+        let (valid, _) = inspect.run(&mut editor, "New text");
+        assert!(!valid.reused && valid.error.is_none() && valid.pages == 1);
+    });
+}
+
+#[test]
+fn reading_main_reuses_utf8_storage_and_keeps_a_stable_snapshot() {
+    use typst::World;
+    let mut editor = Editor::new();
+    editor.world.source.replace("中🙂");
+    let before = editor.world.file(editor.world.main()).unwrap();
+    assert_eq!(
+        before.as_slice().as_ptr(),
+        editor.world.source.text().as_ptr()
+    );
+    editor.world.source.replace("changed");
+    let after = editor.world.file(editor.world.main()).unwrap();
+    assert_eq!(before.as_slice(), "中🙂".as_bytes());
+    assert_eq!(after.as_slice(), b"changed");
+}
+
+#[test]
 fn virtual_files_and_render_budget() {
     POOL.install(|| {
         let mut editor = Editor::new();
@@ -140,7 +188,7 @@ fn clicks_and_source_cursor_map_between_pages() {
 
 #[test]
 fn rejects_invalid_input_before_layout() {
-    for bytes in [vec![0xf0, 0xff], vec![b'a'; editor::MAX_SOURCE + 1]] {
+    for bytes in [vec![0xf0, 0xff], vec![b'a'; MAX_SOURCE + 1]] {
         unsafe {
             let response = studio_run(
                 bytes.as_ptr(),

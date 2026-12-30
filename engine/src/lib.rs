@@ -3,13 +3,17 @@ mod editor;
 mod ide;
 mod navigation;
 mod project;
+mod report;
 #[cfg(test)]
 mod tests;
 mod world;
 
-use editor::{Editor, Report};
+use editor::Editor;
+use report::Report;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex};
+
+const MAX_SOURCE: usize = 2 * 1024 * 1024;
 
 // A fixed pool keeps layout off both ArkUI and the small N-API worker stack.
 static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
@@ -25,6 +29,20 @@ static EDITOR: Mutex<Option<Editor>> = Mutex::new(None);
 // on EDITOR could otherwise starve layout tasks spawned by the other worker.
 static QUEUE: Mutex<()> = Mutex::new(());
 
+// The public ABI receives a u32 so that unknown values remain safe to reject.
+// tools/architecture.test.mjs checks the ArkTS enum against these codes.
+mod action {
+    pub const LAYOUT: u32 = 0;
+    pub const PDF: u32 = 1;
+    pub const COMPLETE: u32 = 2;
+    pub const FOLLOW_CARET: u32 = 3;
+    pub const LOCATE: u32 = 4;
+    pub const TRIM: u32 = 5;
+    pub const INSPECT: u32 = 6;
+    pub const OPEN_PROJECT: u32 = 7;
+    pub const EXPORT_PROJECT: u32 = 8;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Request {
@@ -39,18 +57,19 @@ pub struct Request {
 
 impl Request {
     fn with_project(self, editor: &mut Editor, text: &str, path: &str) -> (Report, Vec<u8>) {
+        if self.action > action::EXPORT_PROJECT {
+            return (Report::failed("不支持的操作"), Vec::new());
+        }
         let current = editor
             .world
             .project
             .as_ref()
             .map_or("", |p| p.path.as_str());
-        if self.action == 7 && path.is_empty() {
+        if self.action == action::OPEN_PROJECT && path.is_empty() {
             return (Report::failed("请选择工程 ZIP"), Vec::new());
         }
-        if self.action == 7 || current != path {
-            editor.document = None;
-            editor.issues.clear();
-            editor.more_issues = false;
+        if self.action == action::OPEN_PROJECT || current != path {
+            editor.invalidate();
             editor.world.project = None;
             // Resources are immutable and paths are unique per import. A switch
             // must invalidate layout even if both main files are byte-identical.
@@ -58,7 +77,7 @@ impl Request {
                 match project::Project::load(path) {
                     Ok((project, main)) => {
                         editor.world.project = Some(project);
-                        if self.action == 7 {
+                        if self.action == action::OPEN_PROJECT {
                             return (Report::default(), main);
                         }
                     }
@@ -66,7 +85,7 @@ impl Request {
                 }
             }
         }
-        if self.action == 8 {
+        if self.action == action::EXPORT_PROJECT {
             if let Some(project) = &editor.world.project
                 && let Ok(data) = project.export(text)
             {
@@ -77,34 +96,32 @@ impl Request {
         self.run(editor, text)
     }
 
-    // Keep these operations in sync with Operation in Typesetter.ets.
     fn run(self, editor: &mut Editor, text: &str) -> (Report, Vec<u8>) {
         let page = self.page as usize;
         let caret = self.caret as usize;
         match self.action {
-            0 | 1 => editor.process(text, page, self.width, self.action == 1, self.offset),
-            2 => (editor.complete(text, caret), Vec::new()),
-            6 => {
-                let (mut report, _) = editor.process(text, page, 0, false, self.offset);
+            action::LAYOUT | action::PDF => editor.process(
+                text,
+                page,
+                self.width,
+                self.action == action::PDF,
+                self.offset,
+            ),
+            action::COMPLETE => (editor.complete(text, caret), Vec::new()),
+            action::INSPECT => {
+                let mut report = editor.layout(text, self.offset);
                 report.index = Some(editor.index());
                 (report, Vec::new())
             }
-            3 | 4 => {
-                let (mut report, _) = editor.process(text, page, 0, false, self.offset);
-                if report.error.is_some() {
-                    return (report, Vec::new());
-                }
-                if self.action == 3 {
-                    let selected = editor.page_for_cursor(caret).unwrap_or(page);
-                    let (mut out, pixels) =
-                        editor.process(text, selected, self.width, false, self.offset);
-                    out.layout_ms += report.layout_ms;
-                    out.reused = report.reused;
-                    (out, pixels)
-                } else {
-                    report.position = editor.source_at(page, self.x, self.y);
-                    (report, Vec::new())
-                }
+            action::FOLLOW_CARET => {
+                let report = editor.layout(text, self.offset);
+                let selected = editor.page_for_cursor(caret).unwrap_or(page);
+                editor.output(report, selected, self.width, false)
+            }
+            action::LOCATE => {
+                let mut report = editor.layout(text, self.offset);
+                report.position = editor.source_at(page, self.x, self.y);
+                (report, Vec::new())
             }
             _ => (Report::failed("不支持的操作"), Vec::new()),
         }
@@ -148,7 +165,7 @@ pub unsafe extern "C" fn studio_run(
     archive: *const u8,
     archive_len: usize,
 ) -> Response {
-    if data.is_null() || len > editor::MAX_SOURCE {
+    if data.is_null() || len > MAX_SOURCE {
         return response(Report::failed("请输入不超过 2 MiB 的 UTF-8 文稿"), vec![]);
     }
     let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(data, len) }) else {
@@ -169,7 +186,7 @@ pub unsafe extern "C" fn studio_run(
     let result = catch_unwind(AssertUnwindSafe(|| {
         POOL.install(|| {
             let mut guard = EDITOR.lock().unwrap_or_else(|poison| poison.into_inner());
-            if request.action == 5 {
+            if request.action == action::TRIM {
                 // Memory warning. All writes are owned by ArkTS. The next
                 // request can re-create the font book and the current layout.
                 *guard = None;

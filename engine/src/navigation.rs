@@ -1,27 +1,9 @@
-use crate::editor::{Editor, Notice};
-use serde::Serialize;
+use crate::editor::Editor;
+use crate::report::{DocumentIndex, Section};
 use typst::WorldExt;
 use typst::foundations::{NativeElement, StyleChain};
 use typst::introspection::Introspector;
 use typst::model::HeadingElem;
-
-#[derive(Serialize, Debug)]
-pub struct Section {
-    pub title: String,
-    pub level: usize,
-    pub page: usize,
-    pub start: Option<usize>,
-}
-
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct DocumentIndex {
-    pub resources: Vec<String>,
-    pub sections: Vec<Section>,
-    pub more_sections: bool,
-    pub issues: Vec<Notice>,
-    pub more_issues: bool,
-}
 
 impl Editor {
     /// Query the laid out headings on demand. This uses the same selector as

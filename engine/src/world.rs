@@ -1,3 +1,4 @@
+use crate::project::Project;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -16,9 +17,9 @@ pub struct StudioWorld {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
     pub source: Source,
-    pub project: Option<crate::project::Project>,
+    pub project: Option<Project>,
     now: OffsetDateTime,
-    pub local_offset: i32,
+    local_offset: i32,
     valid_from: AtomicI64,
     valid_until: AtomicI64,
 }
@@ -41,6 +42,12 @@ impl StudioWorld {
             valid_from: AtomicI64::new(i64::MIN),
             valid_until: AtomicI64::new(i64::MAX),
         }
+    }
+
+    fn resources(&self) -> FileResult<&Project> {
+        self.project
+            .as_ref()
+            .ok_or_else(|| FileError::Other(Some("当前文稿未包含所引用的文件或包".into())))
     }
 
     pub fn begin(&mut self, now: OffsetDateTime, offset: i32) {
@@ -128,23 +135,17 @@ impl World for StudioWorld {
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main() {
             Ok(self.source.clone())
-        } else if let Some(project) = &self.project {
-            project.source(id)
         } else {
-            Err(FileError::Other(Some(
-                "当前文稿未包含所引用的文件或包".into(),
-            )))
+            self.resources()?.source(id)
         }
     }
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         if id == self.main() {
-            Ok(Bytes::new(self.source.text().as_bytes().to_owned()))
-        } else if let Some(project) = &self.project {
-            project.file(id)
+            // Source is an Arc-backed snapshot implementing AsRef<str>.
+            // Preserve it across edits instead of copying the whole document.
+            Ok(Bytes::from_string(self.source.clone()))
         } else {
-            Err(FileError::Other(Some(
-                "当前文稿未包含所引用的文件或包".into(),
-            )))
+            self.resources()?.file(id)
         }
     }
     fn font(&self, index: usize) -> Option<Font> {

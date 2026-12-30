@@ -38,6 +38,18 @@ class StudioSurfaces {
     }
   }
 
+  // Keep apiAvailable as its own guard: the 26.0.0 checker cannot
+  // narrow systemMaterial availability inside a compound condition.
+  private applyPanel(options: SheetOptions | MenuOptions): boolean {
+    if (deviceInfo.apiAvailable('26.0.0')) {
+      if (this.supported) {
+        options.systemMaterial = this.panel;
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Keep this name distinct from any @Builder. ArkUI wraps calls to a
   // same-named builder as content, dropping the actual sheet options.
   panelOptions(height: Length, wide: boolean, onDisappear?: () => void): SheetOptions {
@@ -49,23 +61,15 @@ class StudioSurfaces {
       options.dragBar = true;
       options.detents = [height, SheetSize.LARGE];
     }
-    if (deviceInfo.apiAvailable('26.0.0')) {
-      if (this.supported) {
-        options.systemMaterial = this.panel;
-        return options;
-      }
+    if (!this.applyPanel(options)) {
+      options.backgroundColor = $r('app.color.chrome');
     }
-    options.backgroundColor = $r('app.color.chrome');
     return options;
   }
 
   menu(): MenuOptions {
     const options: MenuOptions = { placement: Placement.BottomRight };
-    if (deviceInfo.apiAvailable('26.0.0')) {
-      if (this.supported) {
-        options.systemMaterial = this.panel;
-      }
-    }
+    this.applyPanel(options);
     return options;
   }
 }

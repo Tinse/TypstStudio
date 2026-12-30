@@ -1,6 +1,6 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
-import { offeredName } from '../model/Documents';
+import { offeredName } from '../model/FileAccess';
 
 export default class EntryAbility extends UIAbility {
   private receive(want: Want): void {

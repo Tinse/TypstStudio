@@ -11,27 +11,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-if (!$Cli -and !$Studio -and $env:DEVECO_CLI_CLT_PATH) { $Cli = $env:DEVECO_CLI_CLT_PATH }
-$cliRoot = if ($Cli) { $Cli } else { "$Studio\tools" }
-if ($Cli) {
-    $env:DEVECO_SDK_HOME = "$Cli\sdk"
-    $env:DEVECO_CLI_CLT_PATH = $Cli
-    $env:COMMAND_LINE_TOOL_PATH = $Cli
-} elseif ($Studio) {
-    $env:DEVECO_SDK_HOME = "$Studio\sdk"
-    $env:DEVECO_CLI_STUDIO_PATH = $Studio
-} else {
-    throw 'Set DEVECO_CLI_STUDIO_PATH, or pass -Cli with the Command Line Tools directory.'
-}
-if (Test-Path "$Studio\jbr\bin\java.exe") { $env:JAVA_HOME = "$Studio\jbr" }
-if (Test-Path "$Cli\jbr\bin\java.exe") { $env:JAVA_HOME = "$Cli\jbr" }
-$env:Path = "$cliRoot\node;$cliRoot\ohpm\bin;$cliRoot\hvigor\bin;$env:JAVA_HOME\bin;$env:Path"
-$info = (Get-Content -Raw "$env:DEVECO_SDK_HOME\default\sdk-pkg.json" | ConvertFrom-Json).data
 $version = if ($Compat) { '26.0.0' } else { '26.0.1' }
-$env:STUDIO_ENGINE_TARGET = & "$PSScriptRoot\EngineTarget.ps1" -Platform $version
-if ($info.platformVersion -ne $version -or $info.releaseType -ne 'Release') {
-    throw "Expected HarmonyOS $version Release, found $($info.platformVersion) $($info.releaseType). For local 26.0.0 use -Compat."
-}
+$cliRoot = & "$PSScriptRoot\DevEco.ps1" -Version $version -Studio $Studio -Cli $Cli -RequireSdk
 if (!$SkipNative) { & "$PSScriptRoot\Native.ps1" -Abi $Abi -Jobs $Jobs }
 $targets = @{ 'arm64-v8a'='aarch64'; 'x86_64'='x86_64' }
 foreach ($arch in $targets.Keys) {

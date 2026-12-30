@@ -49,7 +49,7 @@ struct Job {
 // crosses to the ArkTS thread. PDF data retains the ArrayBuffer ownership path.
 void CreatePage(Job& job) {
     const auto& r = job.reply;
-    if (!r.bytes || r.height == 0 || r.width > 2400 || r.height > 2400 ||
+    if (!r.bytes || r.width == 0 || r.height == 0 || r.width > 2400 || r.height > 2400 ||
         r.bytesLen != static_cast<size_t>(r.width) * r.height * 4) return;
     OH_Pixelmap_InitializationOptions* opts = nullptr;
     if (OH_PixelmapInitializationOptions_Create(&opts) != IMAGE_SUCCESS || !opts) return;
@@ -125,6 +125,18 @@ void Complete(napi_env env, napi_status status, void* state) {
     napi_delete_async_work(env, job->work);
 }
 
+// Callers validate the UTF-8 byte count before allocating. N-API also
+// writes a terminator which is not part of the Rust slice.
+bool CopyUtf8(napi_env env, napi_value value, size_t length, std::string& out) {
+    if (length == 0) return true;
+    out.resize(length + 1);
+    size_t written = 0;
+    if (napi_get_value_string_utf8(env, value, out.data(), out.size(), &written) != napi_ok ||
+        written != length) return false;
+    out.resize(written);
+    return true;
+}
+
 napi_value Process(napi_env env, napi_callback_info info) {
     size_t count = 9;
     napi_value args[9] = {};
@@ -150,22 +162,10 @@ napi_value Process(napi_env env, napi_callback_info info) {
         napi_throw_range_error(env, nullptr, "源文件超过 2 MiB，无法排版");
         return nullptr;
     }
-    job->source.resize(length + 1);
-    size_t written = 0;
-    if (napi_get_value_string_utf8(env, args[0], job->source.data(), length + 1, &written) != napi_ok ||
-        written != length) {
-        napi_throw_error(env, nullptr, "读取源文件失败");
+    if (!CopyUtf8(env, args[0], length, job->source) ||
+        !CopyUtf8(env, args[8], archiveLength, job->projectPath)) {
+        napi_throw_error(env, nullptr, "读取文稿参数失败");
         return nullptr;
-    }
-    job->source.resize(written);
-    if (archiveLength > 0) {
-        job->projectPath.resize(archiveLength + 1);
-        if (napi_get_value_string_utf8(env, args[8], job->projectPath.data(),
-            archiveLength + 1, &written) != napi_ok || written != archiveLength) {
-            napi_throw_error(env, nullptr, "读取工程位置失败");
-            return nullptr;
-        }
-        job->projectPath.resize(written);
     }
     napi_value promise = nullptr, resource = nullptr;
     if (napi_create_promise(env, &job->deferred, &promise) != napi_ok) {

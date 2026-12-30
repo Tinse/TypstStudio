@@ -123,6 +123,18 @@ fn different_projects_invalidate_layout_for_identical_main_text() {
             open(pack(&[("main.typ", main.as_bytes()), ("item.typ", b"One")])).unwrap();
         editor.world.project = Some(first);
         let (one, _) = request.with_project(&mut editor, main, "in-memory");
+        let unknown = Request {
+            action: u32::MAX,
+            ..request
+        };
+        let (invalid, _) = unknown.with_project(&mut editor, main, path.to_str().unwrap());
+        assert_eq!(invalid.error.unwrap().message, "不支持的操作");
+        assert!(
+            request
+                .with_project(&mut editor, main, "in-memory")
+                .0
+                .reused
+        );
         let (two, _) = request.with_project(&mut editor, main, path.to_str().unwrap());
         std::fs::remove_file(path).unwrap();
         assert_eq!(one.pages, 1);
@@ -193,7 +205,49 @@ fn invalid_or_oversize_projects_are_rejected_without_extraction() {
         .collect::<Vec<_>>();
     let mut many = vec![("main.typ", &b""[..])];
     many.extend(names.iter().map(|name| (name.as_str(), &b""[..])));
-    assert!(open(pack(&many)).is_err());
+    assert!(matches!(open(pack(&many)), Err(msg) if msg.contains("128")));
+}
+
+#[test]
+fn valid_bibliography_style_survives_the_xml_dependency_update() {
+    POOL.install(|| {
+        let text = r#"A reference @sample.
+#bibliography("refs.bib", style: "style.csl")"#;
+        let style =
+            br#"<style xmlns="http://purl.org/net/xbiblio/csl" class="in-text" version="1.0">
+          <info><title>Studio test</title><id>urn:studio:example</id>
+          <updated>2026-01-01T00:00:00+00:00</updated></info>
+          <citation><layout><text variable="title"/></layout></citation>
+          <bibliography><layout><text variable="title"/></layout></bibliography>
+        </style>"#;
+        let (project, _) = open(pack(&[
+            ("main.typ", text.as_bytes()),
+            (
+                "refs.bib",
+                b"@book{sample, title={An example}, author={Doe, Jane}, year={2025}}",
+            ),
+            ("style.csl", style),
+        ]))
+        .unwrap();
+        let mut editor = Editor::new();
+        editor.world.project = Some(project);
+        let (r, pixels) = editor.process(text, 1, 480, false, 0);
+        assert!(r.error.is_none() && !pixels.is_empty(), "{r:?}");
+        let (r, bytes) = editor.process(text, 1, 0, true, 0);
+        assert!(
+            r.error.is_none() && r.reused && bytes.starts_with(b"%PDF-"),
+            "{r:?}"
+        );
+    });
+}
+
+#[test]
+fn mismatched_header_names_are_rejected() {
+    let mut zip = pack(&[("main.typ", b"Text"), ("data.csv", b"1,2")]);
+    // An inconsistent local filename must not be hidden by the directory.
+    let first = zip.windows(8).position(|s| s == b"data.csv").unwrap();
+    zip[first..first + 8].copy_from_slice(b"test.csv");
+    assert!(matches!(open(zip), Err(msg) if msg == UNSAFE));
 }
 
 #[test]

@@ -11,18 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $version = if ($Compat) { '26.0.0' } else { '26.0.1' }
-if (!$Studio -and !$Cli) { $Cli=$env:DEVECO_CLI_CLT_PATH }
-$toolRoot = if ($Cli) { $Cli } else { "$Studio\tools" }
-$env:STUDIO_ENGINE_TARGET = & "$PSScriptRoot\EngineTarget.ps1" -Platform $version
-$env:Path = "$toolRoot\node;$toolRoot\ohpm\bin;$toolRoot\hvigor\bin;$env:Path"
-if ($Cli) {
-    $env:DEVECO_SDK_HOME = "$Cli\sdk"
-    $env:DEVECO_CLI_CLT_PATH = $Cli
-} elseif ($Studio) {
-    $env:DEVECO_CLI_STUDIO_PATH = $Studio
-    $env:DEVECO_SDK_HOME = "$Studio\sdk"
-    $env:JAVA_HOME = "$Studio\jbr"
-}
+& "$PSScriptRoot\DevEco.ps1" -Version $version -Studio $Studio -Cli $Cli
 
 function Test-StudioHap([string]$Abi, [string]$Mode, [int]$Machine) {
     $path = "$project\dist\TypstStudio-$version-$Abi-$Mode-unsigned.hap"
@@ -98,6 +87,7 @@ function Test-StudioHap([string]$Abi, [string]$Mode, [int]$Machine) {
 Push-Location $project
 try {
     & "$PSScriptRoot\Example.ps1" -Check
+    & "$PSScriptRoot\PageStats.ps1" | Out-Null
     $profile = (Get-Content -Raw build-profile.json5 | ConvertFrom-Json).app.products[0]
     if ($profile.targetSdkVersion -ne '26.0.1' -or $profile.compileSdkVersion -ne '26.0.1') {
         throw 'The primary SDK configuration was changed.'
@@ -105,22 +95,28 @@ try {
     Test-StudioHap 'x86_64' 'debug' 62
     Test-StudioHap 'arm64-v8a' 'release' 183
     if (!$SkipHost) {
-        & node --test tools/history.test.mjs tools/contrast.test.mjs
-        if ($LASTEXITCODE) { throw 'History or color contrast tests failed' }
+        & node --test "tools/*.test.mjs"
+        if ($LASTEXITCODE) { throw 'Editor model, architecture or contrast tests failed' }
         & "$PSScriptRoot\Native.ps1" -Action lint -Abi host -Jobs $Jobs
         & "$PSScriptRoot\Native.ps1" -Action test -Abi host -Jobs $Jobs
-        if ($Bench) { & "$PSScriptRoot\Native.ps1" -Action bench -Abi host -Jobs $Jobs }
+        if ($Bench) {
+            & node "$PSScriptRoot\history.bench.mjs"
+            if ($LASTEXITCODE) { throw 'History benchmark failed' }
+            & "$PSScriptRoot\Native.ps1" -Action bench -Abi host -Jobs $Jobs
+        }
     }
     if (!$SkipStatic) {
         $stage = "$project\.local\pack-$version-x86_64"
-        foreach ($src in Get-ChildItem -LiteralPath "$project\entry\src\main\ets" -Filter '*.ets' -Recurse -File) {
+        $sources = foreach ($src in Get-ChildItem -LiteralPath "$project\entry\src\main\ets" -Filter '*.ets' -Recurse -File) {
             $relative = $src.FullName.Substring($project.Length + 1)
             if ((Get-FileHash -LiteralPath $src.FullName).Hash -ne (Get-FileHash -LiteralPath "$stage\$relative").Hash) {
                 throw "Build the x86_64 debug HAP again before checking $relative"
             }
+            "$stage\$relative"
         }
+        if (!$sources) { throw 'No ArkTS files to verify' }
         Set-Location -LiteralPath $stage
-        & devecocli check arkts --project "$stage"
+        & devecocli check arkts --project "$stage" @sources
         if ($LASTEXITCODE) { throw 'ArkTS check failed' }
         # Some CLI builds exit with 0 even when the report contains errors.
         $report = "$project\.local\lint-$version-$PID.json"

@@ -1,16 +1,20 @@
 import { LengthMetrics, SegmentButtonV2Items, TabSegmentButtonV2 } from '@kit.ArkUI';
-import { DockLight, dockWidth, FallbackDock, LightCanvas, studioSurfaces } from '../components/Surfaces';
+import { DockLight, dockWidth, LightCanvas, studioSurfaces } from '../components/Surfaces';
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { KeyCode } from '@kit.InputKit';
-import { Documents, Draft, offeredName } from '../model/Documents';
-import { History } from '../model/History';
+import { Documents } from '../model/Documents';
+import { Draft } from '../model/Draft';
+import { DocumentError, offeredName } from '../model/FileAccess';
+import { EditorSession } from '../model/EditorSession';
 import { PageCache, PreviewPage } from '../model/PageCache';
+import { PreviewQueue } from '../model/PreviewQueue';
 import { Layout, Notice, Report, Section, Suggestion, Operation, layout } from '../model/Typesetter';
 import { LibrarySheet } from '../components/LibrarySheet';
 import { DocumentNavigator } from '../components/DocumentNavigator';
-import { EditorPort, SourcePane } from '../components/SourcePane';
+import { CompletionBar, EditorToolbar } from '../components/EditorToolbar';
+import { SourcePane } from '../components/SourcePane';
 import { PageView } from '../components/PageView';
 import { ToolIcon } from '../components/ToolIcon';
 
@@ -25,22 +29,18 @@ struct Index {
   private wideModes: SegmentButtonV2Items =
     new SegmentButtonV2Items([{ text: '编辑' }, { text: '分栏' }, { text: '预览' }]);
   private dock: DockLight = new DockLight();
-  private fallbackDock: FallbackDock = new FallbackDock();
   private files: Documents = new Documents(this.getUIContext().getHostContext() as common.UIAbilityContext);
   private draft: Draft | undefined;
-  private port: EditorPort = new EditorPort();
-  private history: History = new History();
+  private editor: EditorSession = new EditorSession('', () => this.edited());
   private cache: PageCache = new PageCache();
   private trimming: boolean = false;
-  private text: string = '';
   private revision: number = 0;
   private saved: number = -1;
   private saveTimer: number = -1;
-  private previewTimer: number = -1;
-  private request: number = 0;
-  private pending: boolean = false;
+  private previews: PreviewQueue = new PreviewQueue((id: number) => this.preview(id));
+  private hidden: boolean = false;
   private alive: boolean = true;
-  private zoom: number = 1;
+  @State private zoom: number = 1;
   @State private viewWidth: number = 360;
   private selectedMode: boolean = false;
   private followCaret: number = -1;
@@ -63,7 +63,7 @@ struct Index {
   @State private mode: Mode = Mode.Edit;
   @State private count: number = 0;
   @State private page: number = 1;
-  @State private requestedPage: number = 1;
+  private requestedPage: number = 1;
   @State private pages: number = 0;
   @State private busy: boolean = false;
   @State private exporting: boolean = false;
@@ -103,7 +103,18 @@ struct Index {
     }
   };
 
+  onPageShow(): void {
+    if (this.hidden) {
+      this.hidden = false;
+      if (this.docKey) {
+        this.schedule(0);
+      }
+    }
+  }
+
   onPageHide(): void {
+    this.hidden = true;
+    this.previews.cancel();
     this.cache.clear();
     this.flush();
   }
@@ -112,8 +123,7 @@ struct Index {
     this.alive = false;
     this.getUIContext().getHostContext()?.eventHub.off('studio.trim', this.trimMemory);
     this.cache.clear();
-    clearTimeout(this.previewTimer);
-    this.request++;
+    this.previews.cancel();
     this.flush();
   }
 
@@ -127,11 +137,7 @@ struct Index {
       this.editingName = false;
       return true;
     }
-    if (this.mode === Mode.Preview) {
-      this.changeMode(this.wide ? Mode.Split : Mode.Edit);
-      return true;
-    }
-    return false;
+    return this.revealEditor();
   }
 
   private async template(file: string): Promise<string> {
@@ -169,7 +175,7 @@ struct Index {
     } catch (e) {
       this.fault = '文稿读取失败，请重试或从文稿库打开其他文件。';
       this.saving = '读取失败';
-      console.error('Open draft failed', (e as Error).message);
+      console.error('Open draft failed');
     } finally {
       this.locked = false;
     }
@@ -180,12 +186,10 @@ struct Index {
     this.draft = draft;
     this.title = draft.label;
     this.projectPath = this.files.projectPath(draft);
-    this.text = text;
+    this.editor = new EditorSession(text, () => this.edited());
     this.docKey = draft.key;
     this.count = text.length;
-    this.history = new History();
     this.canUndo = this.canRedo = false;
-    this.port = new EditorPort();
     this.saved = ++this.revision;
     this.saving = '已保存';
     this.findOpen = this.editingName = this.showLibrary = false;
@@ -210,7 +214,7 @@ struct Index {
     }
     this.saving = '保存中';
     try {
-      await this.files.save(current, this.text);
+      await this.files.save(current, this.editor.text);
       if (revision === this.revision) {
         this.saved = revision;
         this.saving = '已保存';
@@ -224,31 +228,28 @@ struct Index {
     }
   }
 
-
   private async switchDraft(key: string, title: string = '', template: string = '', uri: string = ''): Promise<void> {
     if (this.locked) {
       return;
     }
     this.locked = true;
     try {
-      if (!(await this.flush())) {
+      const revision = this.revision;
+      if (!(await this.flush()) || revision !== this.revision) {
         this.toast('当前文稿未保存，已暂停切换');
         return;
       }
       if (key === 'new') {
         const text = await this.template(template);
         this.opened(await this.files.create(title, text), text);
-      } else if (key === 'project') {
-        const project = await this.files.importProject();
-        if (project) {
-          this.opened(project.draft, project.text);
-          this.toast('正在编辑 main.typ，附件可在目录中查看');
-        }
-      } else if (key === 'import' || key === 'offered') {
-        const file = key === 'offered' ? await this.files.importOffered(uri) : await this.files.importTyp();
+      } else if (key === 'project' || key === 'import' || key === 'offered') {
+        const file = key === 'project' ? await this.files.importProject() :
+          await this.files.importTyp(key === 'offered' ? uri : undefined);
         if (file) {
-          this.opened(await this.files.create(file.name, file.text), file.text);
-          if (key === 'offered' && this.offered === uri) {
+          this.opened(file.draft, file.text);
+          if (key === 'project') {
+            this.toast('正在编辑 main.typ，附件可在目录中查看');
+          } else if (key === 'offered' && this.offered === uri) {
             this.offered = '';
           }
         }
@@ -266,13 +267,8 @@ struct Index {
         this.opened(selected, source);
       }
     } catch (e) {
-      if (key === 'project') {
-        this.toast((e as Error).message || '无法导入工程');
-      } else {
-        this.toast(key === 'import' || key === 'offered' ?
-          '导入失败，请检查文件权限、UTF-8 编码和 2 MiB 限制' : '无法操作文稿，请检查存储空间');
-      }
-      console.error('Draft operation failed', (e as Error).message);
+      this.toast(e instanceof DocumentError ? e.message : '无法操作文稿，请检查访问权限和存储空间');
+      console.error('Draft operation failed');
     } finally {
       this.locked = false;
     }
@@ -311,69 +307,26 @@ struct Index {
     }
   }
 
-  private edit(next: string, discrete: boolean = false, historyMove: boolean = false): void {
-    if (this.text === next) {
-      return;
-    }
-    if (!historyMove) {
-      this.history.remember(this.text, next, this.port.start, discrete);
-    }
-    this.canUndo = this.history.canUndo();
-    this.canRedo = this.history.canRedo();
-    this.text = next;
+  private edited(): void {
+    this.canUndo = this.editor.history.canUndo();
+    this.canRedo = this.editor.history.canRedo();
     this.suggestions = [];
     this.followCaret = -1;
-    this.count = next.length;
+    this.count = this.editor.text.length;
     this.revision++;
     this.cache.clear();
     this.saving = '待保存';
     this.match = '';
-    if (discrete) {
-      this.port.replace(next);
-    }
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.flush(), 650);
     this.schedule(this.count > 12000 ? 650 : 250);
   }
 
-  private undo(redo: boolean): void {
-    const item = this.history.move(redo, this.text, this.port.start);
-    if (item) {
-      this.edit(item.text, true, true);
-      this.port.select(item.caret, item.caret);
-    }
-  }
-
-  private insert(prefix: string, suffix: string = ''): void {
-    const a = Math.max(0, Math.min(this.port.start, this.text.length));
-    const b = Math.max(a, Math.min(this.port.end, this.text.length));
-    const content = this.text.slice(a, b);
-    this.edit(this.text.slice(0, a) + prefix + content + suffix + this.text.slice(b), true);
-    this.port.select(a + prefix.length, b + prefix.length);
-  }
-
   private find(replace: boolean): void {
-    const term = this.findText;
-    if (!term) {
-      return;
+    if (this.findText && !this.locked) {
+      const found = this.editor.find(this.findText, replace ? this.replacement : undefined);
+      this.match = found ? '' : '无匹配';
     }
-    let from = this.port.end;
-    if (replace && this.text.slice(this.port.start, this.port.end) === term) {
-      const pos = this.port.start;
-      this.edit(this.text.slice(0, pos) + this.replacement + this.text.slice(this.port.end), true);
-      from = pos + this.replacement.length;
-      this.port.select(from, from);
-    }
-    let where = this.text.indexOf(term, from);
-    if (where < 0) {
-      where = this.text.indexOf(term);
-    }
-    if (where < 0) {
-      this.match = '无匹配';
-      return;
-    }
-    this.match = '';
-    this.port.select(where, where + term.length);
   }
 
   private typeset(source: string, page: number, width: number, action: Operation,
@@ -386,13 +339,13 @@ struct Index {
       return;
     }
     const revision = this.revision;
-    const caret = this.port.end;
+    const caret = this.editor.port.end;
     const mode = this.mode;
     this.completing = true;
     this.suggestions = [];
     try {
-      const result = await this.typeset(this.text, 1, 0, Operation.Complete, caret);
-      if (!this.alive || revision !== this.revision || this.port.end !== caret || this.mode !== mode) {
+      const result = await this.typeset(this.editor.text, 1, 0, Operation.Complete, caret);
+      if (!this.alive || revision !== this.revision || this.editor.port.end !== caret || this.mode !== mode) {
         return;
       }
       const r = result.report;
@@ -412,25 +365,25 @@ struct Index {
 
   private accept(item: Suggestion): void {
     this.suggestions = [];
-    if (this.port.end !== this.completionEnd) {
+    if (this.editor.port.end !== this.completionEnd) {
       this.toast('光标已移动，请重新补全');
       return;
     }
     const start = this.completionStart;
-    const value = this.text.slice(0, start) + item.insert + this.text.slice(this.completionEnd);
-    this.edit(value, true);
-    this.port.select(start + item.caret, start + item.end);
+    const value = this.editor.text.slice(0, start) + item.insert + this.editor.text.slice(this.completionEnd);
+    this.editor.edit(value, true);
+    this.editor.port.select(start + item.caret, start + item.end);
   }
 
   private async locate(x: number, y: number): Promise<void> {
     if (this.locating || this.invalid || this.busy || this.previewRevision !== this.revision) {
       return;
     }
-    const request = this.request;
+    const request = this.previews.current();
     this.locating = true;
     try {
-      const result = await this.typeset(this.text, this.page, 0, Operation.Locate, 0, x, y);
-      if (!this.alive || request !== this.request || this.mode === Mode.Edit) {
+      const result = await this.typeset(this.editor.text, this.page, 0, Operation.Locate, 0, x, y);
+      if (!this.alive || request !== this.previews.current() || this.mode === Mode.Edit) {
         return;
       }
       const pos = result.report.position;
@@ -438,10 +391,8 @@ struct Index {
         this.toast('请长按页面中的正文');
         return;
       }
-      if (this.mode === Mode.Preview) {
-        this.changeMode(this.wide ? Mode.Split : Mode.Edit);
-      }
-      this.port.select(pos, pos);
+      this.revealEditor();
+      this.editor.port.select(pos, pos);
     } catch (e) {
       this.toast('暂时无法定位源码');
     } finally {
@@ -450,42 +401,40 @@ struct Index {
   }
 
   private schedule(delay: number): void {
-    this.request++;
-    this.pending = false;
+    if (this.hidden || !this.alive) {
+      return;
+    }
     this.notice = null;
     this.invalid = false;
     this.timing = '待排版';
-    clearTimeout(this.previewTimer);
-    this.previewTimer = setTimeout(() => {
-      this.pending = true;
-      this.preview();
-    }, delay);
+    this.previews.schedule(delay);
+  }
+
+  private displayReport(r: Report): void {
+    this.page = this.requestedPage = r.page;
+    this.pages = r.pages;
+    this.notice = r.warning;
   }
 
   private display(item: PreviewPage, cached: boolean): void {
     this.pixels = item.pixels;
     this.previewRevision = this.revision;
-    const r = item.report;
-    this.ratio = r.width / r.height;
-    this.page = this.requestedPage = r.page;
-    this.pages = r.pages;
-    this.notice = r.warning;
+    this.ratio = item.report.width / item.report.height;
+    this.displayReport(item.report);
     if (cached) {
       this.timing = '已缓存';
     }
   }
 
-  private async preview(): Promise<void> {
-    if (!this.alive || this.busy || !this.pending || !this.docKey) {
+  private async preview(request: number): Promise<void> {
+    if (!this.alive || this.hidden || !this.docKey) {
       return;
     }
-    this.pending = false;
     this.busy = true;
-    const request = this.request;
-    const vp = this.mode === Mode.Split ? this.viewWidth * 0.5 : this.viewWidth;
-    const width = this.mode === Mode.Edit ? 0 :
-      Math.max(640, Math.min(1920, Math.round(this.getUIContext().vp2px(vp - 24) * this.zoom)));
     try {
+      const vp = this.mode === Mode.Split ? this.viewWidth * 0.5 : this.viewWidth;
+      const width = this.mode === Mode.Edit ? 0 :
+        Math.max(640, Math.min(1920, Math.round(this.getUIContext().vp2px(vp - 24) * this.zoom)));
       const caret = width > 0 ? this.followCaret : -1;
       if (width > 0) {
         this.cache.prepare(this.revision, width);
@@ -496,9 +445,9 @@ struct Index {
           return;
         }
       }
-      const result = await this.typeset(this.text, this.requestedPage, width,
+      const result = await this.typeset(this.editor.text, this.requestedPage, width,
         caret > 0 ? Operation.FollowCaret : Operation.Layout, Math.max(0, caret));
-      if (request !== this.request || !this.alive) {
+      if (request !== this.previews.current() || !this.alive) {
         // This result was never handed to an Image.
         await result.pixels?.release();
         return;
@@ -520,35 +469,40 @@ struct Index {
       } else {
         // Avoid pinning an out-of-date bitmap while writing without a preview.
         this.pixels = undefined;
-        this.page = this.requestedPage = r.page;
-        this.pages = r.pages;
-        this.notice = r.warning;
+        this.displayReport(r);
       }
       const elapsed = r.layoutMs + r.renderMs;
       this.timing = elapsed === 0 ? '< 1 ms' : elapsed.toString() + ' ms';
     } catch (e) {
-      if (request === this.request) {
+      if (request === this.previews.current()) {
         this.invalid = true;
         this.notice = { message: (e as Error).message || '排版失败', line: 0, column: 0, start: 0, end: 0 };
       }
     } finally {
       this.busy = false;
-      if (this.pending && this.alive) {
-        this.preview();
-      }
     }
   }
 
+  private leavePreview(): void {
+    this.zoom = 1;
+    this.followCaret = -1;
+    this.pixels = undefined;
+    // An outstanding bitmap must not replace the cleared image. Finish
+    // checking any pending edits with the cheaper diagnostics-only request.
+    if (this.previews.hasWork()) {
+      this.schedule(0);
+    }
+  }
 
   private changeMode(mode: Mode): void {
     this.selectedMode = true;
     if (this.mode === mode) {
       return;
     }
-    this.followCaret = this.mode === Mode.Edit && mode !== Mode.Edit ? this.port.start : -1;
+    this.followCaret = this.mode === Mode.Edit && mode !== Mode.Edit ? this.editor.port.start : -1;
     this.mode = mode;
     if (mode === Mode.Edit) {
-      this.zoom = 1;
+      this.leavePreview();
     }
     if (mode === Mode.Preview) {
       this.suggestions = [];
@@ -560,12 +514,18 @@ struct Index {
     }
   }
 
+  private revealEditor(): boolean {
+    if (this.mode !== Mode.Preview) {
+      return false;
+    }
+    this.changeMode(this.wide ? Mode.Split : Mode.Edit);
+    return true;
+  }
+
   private jump(d: Notice | null = this.notice): void {
     if (d && d.line > 0) {
-      if (this.mode === Mode.Preview) {
-        this.changeMode(this.wide ? Mode.Split : Mode.Edit);
-      }
-      this.port.select(d.start, d.end);
+      this.revealEditor();
+      this.editor.port.select(d.start, d.end);
     }
   }
 
@@ -573,7 +533,7 @@ struct Index {
     this.suggestions = [];
     this.getUIContext().getFocusController().clearFocus();
     const revision = this.revision;
-    const result = await this.typeset(this.text, this.page, 0, Operation.Inspect);
+    const result = await this.typeset(this.editor.text, this.page, 0, Operation.Inspect);
     if (revision !== this.revision || !this.alive) {
       throw new Error('文稿已有更新，请重新打开目录');
     }
@@ -595,7 +555,7 @@ struct Index {
       this.goPage(entry.page);
     }
     if (this.mode !== Mode.Preview && entry.start !== null) {
-      this.port.select(entry.start, entry.start);
+      this.editor.port.select(entry.start, entry.start);
     }
   }
 
@@ -615,39 +575,34 @@ struct Index {
     if (this.exporting || this.locked || !this.draft) {
       return;
     }
-    const source = this.text;
+    const source = this.editor.text;
     const name = this.title;
     const revision = this.revision;
     this.exporting = true;
     try {
-      let done = false;
-      if (kind === Output.Project) {
-        const output = await this.typeset(source, 1, 0, Operation.ExportProject);
-        if (output.report.error || output.data.byteLength === 0) {
-          this.toast(output.report.error?.message || '无法导出工程');
-          return;
-        }
-        done = await this.files.exportFile(name, output.data);
-      } else if (kind === Output.Pdf) {
-        const output = await this.typeset(source, 1, 0, Operation.Pdf);
-        if (output.report.error || output.data.byteLength === 0) {
-          if (this.revision === revision && output.report.error) {
-            this.notice = output.report.error;
+      let done: boolean;
+      if (kind === Output.Source) {
+        done = await this.files.exportSource(this.projectPath ? 'main.typ' : name, source);
+      } else {
+        const pdf = kind === Output.Pdf;
+        const output = await this.typeset(source, 1, 0, pdf ? Operation.Pdf : Operation.ExportProject);
+        const error = output.report.error;
+        if (error || output.data.byteLength === 0) {
+          if (pdf && this.revision === revision && error) {
+            this.notice = error;
             this.invalid = true;
           }
-          this.toast('排版失败，请先修正文稿');
+          this.toast(pdf ? '排版失败，请先修正文稿' : (error?.message || '无法导出工程'));
           return;
         }
-        done = await this.files.exportFile(name.replace(/\.(typ|zip)$/i, '.pdf'), output.data);
-      } else {
-        done = await this.files.exportSource(this.projectPath ? 'main.typ' : name, source);
+        done = await this.files.exportFile(pdf ? name.replace(/\.(typ|zip)$/i, '.pdf') : name, output.data);
       }
       if (done) {
         this.toast(kind === Output.Pdf ? 'PDF 已导出' : (kind === Output.Project ? '工程已导出' : '源文件已导出'));
       }
     } catch (e) {
-      this.toast('无法导出，请检查文件位置与剩余空间');
-      console.error('Export failed', (e as Error).message);
+      this.toast(e instanceof DocumentError ? e.message : '无法导出，请检查文件位置与剩余空间');
+      console.error('Export failed');
     } finally {
       this.exporting = false;
     }
@@ -655,9 +610,7 @@ struct Index {
 
   private openFind(): void {
     this.suggestions = [];
-    if (this.mode === Mode.Preview) {
-      this.changeMode(this.wide ? Mode.Split : Mode.Edit);
-    }
+    this.revealEditor();
     this.editingName = false;
     this.findOpen = true;
     this.match = '';
@@ -681,9 +634,9 @@ struct Index {
     } else if (event.keyCode === KeyCode.KEYCODE_SPACE && !this.editingName && !this.findOpen) {
       this.complete();
     } else if (event.keyCode === KeyCode.KEYCODE_Z && !this.editingName && !this.findOpen) {
-      this.undo(event.getModifierKeyState?.(['Shift']) === true);
+      this.editor.undo(event.getModifierKeyState?.(['Shift']) === true);
     } else if (event.keyCode === KeyCode.KEYCODE_Y && !this.editingName && !this.findOpen) {
-      this.undo(true);
+      this.editor.undo(true);
     } else {
       return false;
     }
@@ -718,10 +671,8 @@ struct Index {
         section: (entry: Section) => this.goSection(entry),
         issue: (item: Notice) => this.jump(item),
         insert: (text: string) => {
-          if (this.mode === Mode.Preview) {
-            this.changeMode(this.wide ? Mode.Split : Mode.Edit);
-          }
-          this.insert(text);
+          this.revealEditor();
+          this.editor.insert(text);
         },
         page: (number: number) => this.goPage(number)
       })
@@ -831,58 +782,13 @@ struct Index {
   }
 
   @Builder
-  private snippet(label: string, name: string, before: string, after: string = '') {
-    Button(label, { type: ButtonType.Capsule }).fontSize(15).fontFamily('monospace').height(40)
-      .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
-      .id('插入' + name).accessibilityText('插入' + name)
-      .constraintSize({ minWidth: 40 }).padding({ left: 9, right: 9 }).onClick(() => this.insert(before, after))
-  }
-
-  @Builder
-  private completions() {
-    Row() {
-      Scroll() {
-        Row({ space: 8 }) {
-          ForEach(this.suggestions, (item: Suggestion) => {
-            Button(item.label).fontSize(14).height(36)
-              .fontFamily('monospace').fontColor($r('app.color.accent'))
-              .backgroundColor($r('app.color.selection')).padding({ left: 14, right: 14 })
-              .onClick(() => this.accept(item))
-          }, (item: Suggestion, index: number) => index.toString() + item.label + item.insert)
-        }
-      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-      ToolIcon({ icon: $r('sys.symbol.xmark'), label: '关闭补全', action: () => this.suggestions = [] })
-    }.width('100%').height(46).padding({ left: 16, right: 12 })
-  }
-
-  @Builder
   private actions() {
-    Row() {
-      ToolIcon({ icon: $r('sys.symbol.undo'), label: '撤销', active: this.canUndo, action: () => this.undo(false) })
-      ToolIcon({ icon: $r('sys.symbol.redo'), label: '重做', active: this.canRedo, action: () => this.undo(true) })
-      Divider().vertical(true).height(18).color($r('app.color.rule')).margin({ left: 2, right: 8 })
-      Scroll() {
-        Row({ space: 2 }) {
-          Button(this.completing ? '…' : '补全').fontSize(14).height(36).id('代码补全')
-            .fontWeight(FontWeight.Medium).fontColor($r('app.color.accent'))
-            .backgroundColor($r('app.color.selection')).padding({ left: 13, right: 13 })
-            .enabled(!this.completing).onClick(() => this.complete())
-          this.snippet('H₁', '一级标题', '= ')
-          this.snippet('H₂', '二级标题', '== ')
-          this.snippet('$ $', '数学公式', '$ ', ' $')
-          this.snippet('*', '粗体', '*', '*')
-          this.snippet('#', '井号', '#')
-          this.snippet('[ ]', '方括号', '[', ']')
-          this.snippet('( )', '圆括号', '(', ')')
-          this.snippet('→', '两个空格', '  ')
-          this.snippet('列表', '列表项', '- ')
-          this.snippet('分页', '分页符', '\n#pagebreak()\n')
-        }
-      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-      .align(Alignment.Start).fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(12) })
-      .id('快捷输入')
-    }.id('编辑工具栏').width('100%').height(50)
-    .padding({ left: 8, right: 10 }).attributeModifier(this.fallbackDock)
+    EditorToolbar({
+      canUndo: this.canUndo, canRedo: this.canRedo, completing: this.completing,
+      undo: (redo: boolean) => this.editor.undo(redo),
+      complete: () => this.complete(),
+      insert: (prefix: string, suffix: string) => this.editor.insert(prefix, suffix)
+    })
   }
 
   @Builder
@@ -930,12 +836,12 @@ struct Index {
         TabContent() {
           Column() {
             ForEach([this.docKey], (_key: string) => {
-              SourcePane({ initial: this.text, port: this.port, changed: (value: string) => this.edit(value) })
+              SourcePane({ initial: this.editor.text, port: this.editor.port, changed: (value: string) => this.editor.edit(value) })
                 .layoutWeight(1).width('100%')
                 .backgroundColor($r('app.color.paper')).borderRadius(22).clip(true)
             }, (key: string) => key)
             if (this.suggestions.length > 0) {
-              this.completions()
+              CompletionBar({ suggestions: $suggestions, accept: (item: Suggestion) => this.accept(item) })
             }
           }.width('100%').height('100%')
           .padding({ left: 8, right: 8, top: 8, bottom: 64 })
@@ -945,7 +851,7 @@ struct Index {
       .attributeModifier(this.dock).layoutWeight(1).height('100%')
       .visibility(this.mode === Mode.Preview ? Visibility.None : Visibility.Visible)
       if (this.mode !== Mode.Edit) {
-        PageView({ pixels: $pixels, ratio: this.ratio, page: this.page, count: this.pages,
+        PageView({ pixels: $pixels, ratio: this.ratio, page: this.page, count: this.pages, zoom: this.zoom,
           decoded: (page: number) => this.cache.didDecode(page),
           locate: (x: number, y: number) => this.locate(x, y),
           busy: this.busy, invalid: this.invalid, navigate: (page: number, zoom: number) => {
@@ -1000,7 +906,7 @@ struct Index {
         this.mode = Mode.Split;
       } else if (!this.wide && this.mode === Mode.Split) {
         this.mode = Mode.Edit;
-        this.zoom = 1;
+        this.leavePreview();
         this.selectedMode = false;
       }
       if (this.docKey && this.mode !== Mode.Edit) {

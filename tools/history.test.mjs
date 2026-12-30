@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict'
-import { copyFile, mkdir } from 'node:fs/promises'
 import { test } from 'node:test'
+import { loadModels } from './models.mjs'
 
-// Use DevEco's bundled Node 24 type stripping on a copy of this pure ArkTS
-// model. The editor and its native I/O are tested using the emulator.
-const temp = new URL('../.local/tests/', import.meta.url)
-await mkdir(temp, {recursive: true})
-const file = new URL('History.mts', temp)
-await copyFile(new URL('../entry/src/main/ets/model/History.ets', import.meta.url), file)
-const { History } = await import(file.href)
+const { History } = await loadModels()('History')
 
 test('consecutive typing is one undo step, followed by an independent snippet', () => {
   const h = new History()
@@ -45,4 +39,38 @@ test('the count and retained UTF-16 payload of both stacks have limits', () => {
   assert.equal(h.canRedo(), false)
   assert.equal(h.move(false, large, 0).text, large)
   assert.equal(h.canUndo(), false)
+})
+
+test('repeated undo, redo and a new branch do not leak the shared history budget', () => {
+  const h = new History()
+  const size = 1024 * 1024
+  const text = 'a'.repeat(size)
+  for (let i = 0; i < 4; ++i) h.remember(text, text, i, true)
+  for (let i = 0; i < 20; ++i) {
+    assert.equal(h.move(false, text, 4).caret, 3)
+    assert.equal(h.move(true, text, 3).caret, 4)
+  }
+  h.move(false, text, 4)
+  h.remember(text, 'new', 8, true)
+  assert.equal(h.canRedo(), false)
+  assert.deepEqual([0, 1, 2, 3].map(() => h.move(false, text, 0).caret), [8, 2, 1, 0])
+})
+
+test('clock rollback starts an independent undo step', t => {
+  let now = 10000
+  t.mock.method(Date, 'now', () => now)
+  const h = new History()
+  h.remember('', 'a', 0, false)
+  now -= 1000
+  h.remember('a', 'ab', 1, false)
+  assert.equal(h.move(false, 'ab', 2).text, 'a')
+})
+
+test('a coalesced edit returning to its starting text leaves no empty undo step', () => {
+  const h = new History()
+  h.remember('note', 'notes', 4, false)
+  h.remember('notes', 'note', 5, false)
+  assert.equal(h.canUndo(), false)
+  h.remember('note', 'note!', 4, false)
+  assert.equal(h.move(false, 'note!', 5).text, 'note')
 })

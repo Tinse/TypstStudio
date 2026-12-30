@@ -1,6 +1,6 @@
-use crate::editor::{Editor, Report};
+use crate::editor::Editor;
+use crate::report::{Report, Suggestion};
 use crate::world::StudioWorld;
-use serde::Serialize;
 use typst::World;
 use typst::layout::{Abs, Point};
 use typst_ide::{IdeWorld, Jump};
@@ -9,14 +9,6 @@ impl IdeWorld for StudioWorld {
     fn upcast(&self) -> &dyn World {
         self
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct Suggestion {
-    pub label: String,
-    pub insert: String,
-    pub caret: usize,
-    pub end: usize,
 }
 
 impl Suggestion {
@@ -55,7 +47,7 @@ impl Editor {
         // An incomplete expression is a normal editing state. Parsing is
         // sufficient for most suggestions, so don't force a fresh typeset.
         if self.world.source.text() != text {
-            self.document = None;
+            self.invalidate();
             self.world.source.replace(text);
         }
         let mut report = Report::default();

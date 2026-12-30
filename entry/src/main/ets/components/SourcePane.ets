@@ -1,11 +1,5 @@
 import { CodeViewController, CodeViewIntegration, SyntaxRule } from '@hxa-atpc/autocompletecodeview';
-
-export class EditorPort {
-  start: number = 0;
-  end: number = 0;
-  select: (a: number, b: number) => void = () => {};
-  replace: (text: string) => void = () => {};
-}
+import { EditorPort } from '../model/EditorSession';
 
 // Bound the number of RichEditor spans. Large files keep native text input
 // but bypass the full-document regular expression and span refresh.
@@ -13,8 +7,14 @@ function plainMode(text: string): boolean {
   if (text.length > 12000) {
     return true;
   }
-  const markers = text.match(/[#=$*\x60\n]/g);
-  return markers !== null && markers.length > 400;
+  const marker = /[#=$*\x60\n]/g;
+  let count = 0;
+  while (marker.test(text)) {
+    if (++count > 400) {
+      return true;
+    }
+  }
+  return false;
 }
 
 @Component
@@ -38,7 +38,9 @@ export struct SourcePane {
     if (canIUse('SystemCapability.ArkUI.ArkUI.Full')) {
       this.area = new TextAreaController();
     }
-    this.plainText = this.initial;
+    if (this.simple) {
+      this.plainText = this.initial;
+    }
     this.port.select = (start: number, end: number) => this.select(start, end);
     this.port.replace = (value: string) => this.setSource(value);
     this.code.appearance.fontSize = 15;
@@ -64,6 +66,9 @@ export struct SourcePane {
 
   private setSource(text: string): void {
     if (this.simple || plainMode(text)) {
+      if (!this.simple) {
+        this.syntax.cancelHighlighterRender();
+      }
       this.plainText = text;
       this.simple = true;
       return;

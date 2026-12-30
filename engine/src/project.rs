@@ -1,6 +1,6 @@
 //! Read-only virtual files from a user-selected offline project. Nothing is
 //! extracted to disk. ArkTS keeps the editable main.typ separate from the ZIP.
-use crate::editor::MAX_SOURCE;
+use crate::MAX_SOURCE;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, Write};
@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::Bytes;
 use typst::syntax::{FileId, Source, VirtualPath, VirtualRoot};
+use zip::unstable::read::ZipIterable;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -79,18 +80,26 @@ impl Project {
     /// passes filesystem paths to this method, even for absolute references.
     pub fn load(path: &str) -> Result<(Self, Vec<u8>), String> {
         let file = File::open(path).map_err(|_| "无法打开工程资源，仍可导出主文件")?;
-        if file.metadata().map_err(|_| BAD_ZIP)?.len() > MAX_ARCHIVE {
+        let info = file.metadata().map_err(|_| BAD_ZIP)?;
+        if !info.is_file() || info.len() > MAX_ARCHIVE {
             return Err("工程 ZIP 不能超过 16 MiB".into());
         }
         Self::decode(path, BufReader::new(file))
     }
 
-    fn decode<R: Read + Seek>(path: &str, input: R) -> Result<(Self, Vec<u8>), String> {
-        let mut zip = ZipArchive::new(input).map_err(|_| BAD_ZIP)?;
-        if zip.len() > MAX_ENTRIES {
+    fn decode<R: Read + Seek>(path: &str, mut input: R) -> Result<(Self, Vec<u8>), String> {
+        // Check the central-directory count before ZipArchive allocates an
+        // index for every entry. ZipIterable requires the exact pinned zip API.
+        let count = ZipIterable::try_new(&mut input, Default::default())
+            .map_err(|_| BAD_ZIP)?
+            .len();
+        if count > MAX_ENTRIES {
             return Err("工程最多支持 128 个文件和目录".into());
         }
-        if zip.has_duplicate_names() || zip.has_overlapping_files().map_err(|_| BAD_ZIP)? {
+        let mut zip = ZipArchive::new(input).map_err(|_| BAD_ZIP)?;
+        // Includes duplicate names, overlaps (also headers), inconsistent
+        // local names, and local entries missing from the directory.
+        if zip.len() != count || zip.validate_header_consistency().is_err() {
             return Err(UNSAFE.into());
         }
 
@@ -120,6 +129,7 @@ impl Project {
             total = total.checked_add(size).ok_or(TOO_LARGE)?;
             if total > MAX_RESOURCES + MAX_SOURCE as u64
                 || (name.to_ascii_lowercase().ends_with(".typ") && size > MAX_SOURCE as u64)
+                || size > MAX_RESOURCES
             {
                 return Err(TOO_LARGE.into());
             }

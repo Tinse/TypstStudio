@@ -6,7 +6,7 @@
 
 ![模拟器实测，左侧源码与右侧同步预览](docs/images/split.png)
 
-[沉浸光感与界面验收](docs/IMMERSIVE.md) · [分阶段计划和市场调研](docs/ROADMAP.md) · [实测数据与限制](docs/VALIDATION.md) · [开源组件和文档](docs/OPEN_SOURCE.md) · [实测 PDF](docs/UnitCircle.pdf) · [多文件示例 ZIP](docs/MemoryStudy.zip)
+[代码审查和优化记录](docs/REVIEW.md) · [沉浸光感与界面验收](docs/IMMERSIVE.md) · [分阶段计划和市场调研](docs/ROADMAP.md) · [实测数据与限制](docs/VALIDATION.md) · [开源组件和文档](docs/OPEN_SOURCE.md) · [实测 PDF](docs/UnitCircle.pdf) · [多文件示例 ZIP](docs/MemoryStudy.zip)
 
 | 手机编辑 | 分页预览 | 标题目录 |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 
 ## 下载与试用
 
-[v0.1.1 发布页](https://github.com/Tinse/TypstStudio/releases/tag/v0.1.1)提供源码 ZIP、两个架构的 HAP 和 SHA-256 校验文件。**两个 HAP 均未签名**。x86_64 Debug 用于 DevEco 模拟器，ARM64 Release 需要自行配置开发者签名并重新打包后才能在真机试用。
+[v0.1.1 发布页](https://github.com/Tinse/TypstStudio/releases/tag/v0.1.1)提供该标签的源码 ZIP、两个架构的 HAP 和 SHA-256 校验文件。需要[本次修复](docs/REVIEW.md)时，请从当前源码构建。**两个 HAP 均未签名**。x86_64 Debug 用于 DevEco 模拟器，ARM64 Release 需要自行配置开发者签名并重新打包后才能在真机试用。
 
 已准备好 DevEco CLI 和 x86_64 手机模拟器时，将下载的调试包放入工程根目录的 `dist/` 文件夹，在 PowerShell 7 执行以下命令。将 `TypstStudioQA` 替换为设备列表中的模拟器名称或序列号。
 
@@ -79,7 +79,7 @@ v0.1.1 的构建环境为 Windows、PowerShell 7、DevEco CLI 1.3.14-alpha、Dev
 ### 从纯源码包开始
 
 1. 安装与目标版本配套的 DevEco Studio 或 Command Line Tools，包含 Native SDK、Node、JDK、ohpm、Hvigor 与 hdc。设置 `DEVECO_CLI_STUDIO_PATH` 指向 Studio 安装目录，或向脚本传入 `-Cli` 指定完整的命令行工具目录。按[华为 DevEco CLI 文档](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-deveco-cli-options/)配置 CLI。
-2. Windows 主机需有 Visual Studio C++ Build Tools、Windows SDK 和 [Rustup](https://rustup.rs/)。如工程目录里没有专用 Rust，脚本会使用命令行可用的 Cargo。首次构建需要从 crates.io 和华为 OHPM 仓库下载锁定依赖。
+2. Windows 主机需有 Visual Studio C++ Build Tools、Windows SDK 和 [Rustup](https://rustup.rs/)。如工程目录里没有专用 Rust，脚本会使用命令行可用的 Cargo。首次构建需要访问 crates.io、GitHub 和华为 OHPM。工程锁定了 [citationberg 上游修复](https://github.com/typst/citationberg/pull/44) 的完整提交号，请保留 `engine/Cargo.lock`。
 
 ```powershell
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
@@ -110,7 +110,7 @@ devecocli device unlock --device TypstStudioQA
 
 `Smoke.ps1` 覆盖安装调试包并检查编辑、预览、目录和文稿库。它会调用 [Layout.ps1](tools/Layout.ps1) 检查控件可见性和位置，截图保存在 `.local/smoke/`。保持一份能正常排版的文稿作为最近打开的文稿。省略 `-Install` 可仅测试已安装的应用。使用已有 x86_64 设备时可以跳过创建、启动和停止步骤，指定实际设备名或序列号。模拟器运行情况和翻页测试方法见[验证记录](docs/VALIDATION.md)。
 
-`Verify.ps1` 校验示例工程、两个 HAP 的版本和光感声明，执行历史记录与配色对比度测试、Rust 格式检查、Clippy、原生功能测试以及 DevEco CLI 的 ArkTS 和 Code Linter 检查。加上 `-Bench` 后会单独运行主机计时用例。更新示例、图标或八页测试数据后，先运行 `.\tools\Example.ps1` 重建示例工程。
+`Verify.ps1` 校验示例工程、翻页数据、两个 HAP 的版本和光感声明，使用 DevEco 的 Node 24 检查模块依赖、操作码、编辑与撤销、读写失败、预览调度和配色，随后执行 Rust 格式检查、Clippy、原生功能测试以及 DevEco CLI 的 ArkTS 和 Code Linter 检查。加上 `-Bench` 后会单独运行编辑历史和 Rust 排版的主机计时用例。更新示例、图标或八页测试数据后，先运行 `.\tools\Example.ps1` 重建示例工程。
 
 `Package.ps1` 在 `dist/` 下生成纯源码包、校验包内每个文件并写入 `SHA256SUMS.txt`。源码包包含构建脚本和依赖版本锁，不含开发机工具缓存、模拟器、调试数据和签名文件。
 

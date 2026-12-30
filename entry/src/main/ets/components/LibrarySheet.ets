@@ -1,4 +1,4 @@
-import { Draft } from '../model/Documents';
+import { Draft } from '../model/Draft';
 import { ToolIcon } from './ToolIcon';
 
 @Component

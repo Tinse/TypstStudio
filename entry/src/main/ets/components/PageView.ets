@@ -14,14 +14,15 @@ export struct PageView {
   decoded: (page: number) => void = () => {};
   locate: (x: number, y: number) => void = () => {};
   @State private widthVp: number = 320;
-  @State private zoom: number = 1;
+  @Prop zoom: number = 1;
   private dock: DockLight = new DockLight();
   private fallbackDock: FallbackDock = new FallbackDock();
   private scroll: Scroller = new Scroller();
 
   private resize(level: number): void {
-    this.zoom = level;
-    this.navigate(this.page, level);
+    if (level !== this.zoom) {
+      this.navigate(this.page, level);
+    }
   }
 
   private resetPosition(): void {

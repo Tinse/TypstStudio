@@ -126,7 +126,7 @@ ARM64 Release 包中的 `libstudio.so` 原始大小为 48,897,344 字节，压�
 
 3. 检查 `.local/profiling/` 下的 CSV。脚本在第一页和末页之间往返，未成功翻页会中断。缓存命中时 `engineMs` 留空，低于 1 ms 的计时记为 0。记录的毫秒数来自引擎内部，不含 UI 自动化开销或呈现时间。
 
-可以离线复核所有随附 CSV。P50、P95 仅计算未命中的样本，单次未命中时两列都只是该次耗时。After10MiB 表示第 10 次到末次采样的差值。
+可以离线复核 `docs/benchmarks/` 顶层的全部翻页 CSV。主机排版数据单独存放在 [host 子目录](benchmarks/host/review.csv)，计时方法见[审查记录](REVIEW.md)。P50、P95 仅计算未命中的样本，单次未命中时两列都只是该次耗时。After10MiB 表示第 10 次到末次采样的差值。
 
 ```powershell
 .\tools\PageStats.ps1 | Format-Table Run,Turns,Hits,Misses,P50ms,P95ms,PeakMiB,After10MiB

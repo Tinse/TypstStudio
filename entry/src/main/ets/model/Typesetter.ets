@@ -47,7 +47,6 @@ export interface Report {
   warning: Notice | null;
   layoutMs: number;
   renderMs: number;
-  reused: boolean;
 }
 
 export class Layout {
@@ -63,8 +62,8 @@ export class Layout {
 
 export async function layout(source: string, page: number, width: number, action: Operation,
   caret: number = 0, x: number = 0, y: number = 0, projectPath: string = ''): Promise<Layout> {
+  // Code Linter needs the explicit return type at the native-module boundary.
   const work: Promise<NativeReply> = engine.process(source, page, width, action,
     -new Date().getTimezoneOffset(), caret, x, y, projectPath);
-  const reply = await work;
-  return new Layout(reply);
+  return new Layout(await work);
 }

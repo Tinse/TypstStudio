@@ -21,6 +21,11 @@ rayon = "1"
 typst-ide = "=0.15.1"
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# Upstream's single-line fix for RUSTSEC-2026-0194/0195, directly after
+# citationberg 0.7.0. Remove when hayagriva accepts a fixed crates.io release.
+[patch.crates-io]
+citationberg = { git = "https://github.com/typst/citationberg", rev = "06a591e2f237d25e1dfdedac3f3d1494c496c52d" }
+
 [profile.dev]
 debug = 0
 

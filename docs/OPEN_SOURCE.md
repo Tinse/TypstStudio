@@ -26,6 +26,8 @@
 - Rust 依赖声明由 [cargo-about 0.9.3](https://github.com/EmbarkStudios/cargo-about/releases/tag/0.9.3) 根据所选 OHOS 目标和锁定依赖生成。部分上游包只提供标准许可证文本，正式发布前还应复核归属信息和适用条款。
 - 中文字体由设备系统提供。工程与源码压缩包不包含从模拟器提取的系统字体文件。
 
+本次审查后，`engine/Cargo.toml` 的 `[patch.crates-io]` 使用 [citationberg 官方提交 06a591e](https://github.com/typst/citationberg/commit/06a591e2f237d25e1dfdedac3f3d1494c496c52d)。这是紧随 0.7.0 发布提交的单行修复，更新了 `quick-xml` 依赖。首次下载该依赖需要访问 GitHub。后续移除补丁的条件见[审查记录](REVIEW.md)。
+
 更新 Rust 依赖后，使用相同的 Rust 环境重新生成声明。以下在工程根目录运行，要求 cargo-about 已加入命令搜索路径。
 
 ```powershell

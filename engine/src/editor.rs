@@ -1,6 +1,6 @@
-use crate::ide::Suggestion;
+use crate::MAX_SOURCE;
+use crate::report::{Notice, Report};
 use crate::world::StudioWorld;
-use serde::Serialize;
 use std::time::Instant;
 use time::OffsetDateTime;
 use typst::diag::{Severity, SourceDiagnostic};
@@ -9,50 +9,8 @@ use typst::{World, WorldExt};
 use typst_layout::PagedDocument;
 use typst_render::RenderOptions;
 
-pub const MAX_SOURCE: usize = 2 * 1024 * 1024;
 const MAX_EDGE: f64 = 2400.0;
 const MAX_PIXELS: f64 = 3_200_000.0;
-
-#[derive(Serialize, Default, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Notice {
-    pub message: String,
-    pub warning: bool,
-    pub line: usize,
-    pub column: usize,
-    pub start: usize,
-    pub end: usize,
-}
-
-#[derive(Serialize, Default, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Report {
-    pub index: Option<crate::navigation::DocumentIndex>,
-    pub validity: Option<[i64; 2]>,
-    pub position: Option<usize>,
-    pub suggestions: Vec<Suggestion>,
-    pub pages: usize,
-    pub page: usize,
-    pub width: u32,
-    pub height: u32,
-    pub error: Option<Notice>,
-    pub warning: Option<Notice>,
-    pub reused: bool,
-    pub layout_ms: u64,
-    pub render_ms: u64,
-}
-
-impl Report {
-    pub fn failed(message: &str) -> Self {
-        Self {
-            error: Some(Notice {
-                message: message.into(),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    }
-}
 
 pub struct Editor {
     pub(crate) world: StudioWorld,
@@ -117,19 +75,35 @@ impl Editor {
         pdf: bool,
         offset: i32,
     ) -> (Report, Vec<u8>) {
+        let report = self.layout(text, offset);
+        self.output(report, page, width, pdf)
+    }
+
+    pub fn invalidate(&mut self) {
+        self.document = None;
+        self.issues.clear();
+        self.more_issues = false;
+    }
+
+    /// Compile at most once for a given source, resource set and date window.
+    /// Keep failed diagnostics as well, e.g. when opening the Issues sheet.
+    pub fn layout(&mut self, text: &str, offset: i32) -> Report {
         let start = Instant::now();
         if text.len() > MAX_SOURCE {
-            return (Report::failed("源文件超过 2 MiB，无法排版"), vec![]);
+            self.invalidate();
+            return Report::failed("源文件超过 2 MiB，无法排版");
         }
         let now = OffsetDateTime::now_utc();
-        let mut report = Report::default();
-        let reused = self.document.is_some()
-            && text == self.world.source.text()
+        let same_text = text == self.world.source.text();
+        let reused = same_text
+            && (self.document.is_some() || !self.issues.is_empty())
             && self.world.is_current(now, offset);
         if !reused {
-            self.document = None;
+            self.invalidate();
             self.world.begin(now, offset);
-            self.world.source.replace(text);
+            if !same_text {
+                self.world.source.replace(text);
+            }
             let result = typst::compile::<PagedDocument>(&self.world);
             let errors = result
                 .output
@@ -144,21 +118,37 @@ impl Editor {
                 .map(|e| self.locate(e))
                 .collect();
             typst::comemo::evict(2);
-            match result.output {
-                Ok(output) => self.document = Some(output),
-                Err(_) => {
-                    report.error = self.issues.first().cloned();
-                    report.layout_ms = start.elapsed().as_millis() as u64;
-                    return (report, vec![]);
-                }
-            }
+            self.document = result.output.ok();
         }
-        let document = self.document.as_ref().expect("layout succeeded");
-        report.reused = reused;
-        report.validity = self.world.validity();
-        report.warning = self.issues.first().cloned();
-        report.pages = document.pages().len();
-        report.layout_ms = start.elapsed().as_millis() as u64;
+        let mut report = Report {
+            #[cfg(test)]
+            reused,
+            validity: self.world.validity(),
+            layout_ms: start.elapsed().as_millis() as u64,
+            ..Report::default()
+        };
+        if let Some(document) = &self.document {
+            report.pages = document.pages().len();
+            report.warning = self.issues.first().cloned();
+        } else {
+            report.error = Some(self.issues.first().cloned().unwrap_or_else(|| Notice {
+                message: "无法排版文稿".into(),
+                ..Notice::default()
+            }));
+        }
+        report
+    }
+
+    pub fn output(
+        &self,
+        mut report: Report,
+        page: usize,
+        width: u32,
+        pdf: bool,
+    ) -> (Report, Vec<u8>) {
+        let Some(document) = &self.document else {
+            return (report, Vec::new());
+        };
         let render = Instant::now();
         let data = if pdf {
             match typst_pdf::pdf(document, &typst_pdf::PdfOptions::default()) {
